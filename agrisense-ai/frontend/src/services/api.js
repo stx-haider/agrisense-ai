@@ -79,7 +79,7 @@ export function unlockAudioPlayer() {
 // Helper for POST requests
 export async function postAPI(endpoint, body) {
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 60000);
   try {
     const res = await fetch(`${API_BASE}${endpoint}`, {
       method: 'POST',
