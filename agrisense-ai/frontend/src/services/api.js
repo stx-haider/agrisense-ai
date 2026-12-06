@@ -1,4 +1,4 @@
-const API_BASE = 'http://127.0.0.1:8000/api';
+const API_BASE = 'https://agrisense-ai-oyou.onrender.com/api';
 const TTS_VOICE_STORAGE_KEY = 'agrisense_tts_voice';
 const NEURAL_VOICES = new Set([
   'ur-IN-SalmanNeural',
