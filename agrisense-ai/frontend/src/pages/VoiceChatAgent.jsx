@@ -120,6 +120,7 @@ export default function VoiceChatAgent() {
   const phoneRecognitionRunningRef = useRef(false);
   const phoneCallRecognitionAvailableRef = useRef(false);
   const phoneUtteranceRef = useRef('');
+  const phoneLatestTranscriptRef = useRef('');
   const phoneSilenceTimerRef = useRef(null);
   const phoneRestartTimerRef = useRef(null);
   const phoneCallStartedAtRef = useRef(0);
@@ -131,7 +132,7 @@ export default function VoiceChatAgent() {
       if (messages.length) localStorage.setItem(chatStorageKey, JSON.stringify(messages));
       else localStorage.removeItem(chatStorageKey);
     } catch {
-      // Keep the live chat usable when browser storage is unavailable.
+      // Ignore storage errors
     }
   }, [chatStorageKey, messages]);
 
@@ -140,7 +141,7 @@ export default function VoiceChatAgent() {
       if (chatSessions.length) localStorage.setItem(sessionsStorageKey, JSON.stringify(chatSessions));
       else localStorage.removeItem(sessionsStorageKey);
     } catch {
-      // Keep session history available in memory if storage is unavailable.
+      // Ignore storage errors
     }
   }, [chatSessions, sessionsStorageKey]);
 
@@ -166,7 +167,7 @@ export default function VoiceChatAgent() {
       try {
         recognition.stop();
       } catch {
-        // Recognition may already have stopped.
+        // Ignore
       }
     }
     phoneRecognitionRef.current = null;
@@ -198,7 +199,7 @@ export default function VoiceChatAgent() {
     try {
       localStorage.setItem(sessionsStorageKey, JSON.stringify(updated));
     } catch {
-      // The archive remains in component state for this visit.
+      // Ignore
     }
   };
 
@@ -214,7 +215,7 @@ export default function VoiceChatAgent() {
     try {
       localStorage.removeItem(chatStorageKey);
     } catch {
-      // The visible thread is cleared even if storage is unavailable.
+      // Ignore
     }
   };
 
@@ -254,7 +255,7 @@ export default function VoiceChatAgent() {
     }
   };
 
-  const startPhoneRecognition = () => {
+  const startPhoneRecognition = useCallback(() => {
     if (!phoneCallOpenRef.current || phoneRecognitionPausedRef.current || phoneRecognitionRunningRef.current) return;
     const recognition = phoneRecognitionRef.current;
     if (!recognition) return;
@@ -263,29 +264,32 @@ export default function VoiceChatAgent() {
       recognition.start();
     } catch {
       phoneRecognitionRunningRef.current = false;
-      phoneCallRecognitionAvailableRef.current = false;
-      setPhoneCallError(t('Microphone could not start. Check browser microphone permission.', 'مائیک شروع نہیں ہو سکا۔ براؤزر کی مائیک اجازت چیک کریں۔'));
-      setPhoneCallState('unsupported');
     }
-  };
+  }, []);
 
-  const resumePhoneRecognition = () => {
+  const resumePhoneRecognition = useCallback(() => {
     if (!phoneCallOpenRef.current) return;
     phoneRecognitionPausedRef.current = false;
+    phoneUtteranceRef.current = '';
+    phoneLatestTranscriptRef.current = '';
     setPhoneCallState('listening');
     if (phoneRestartTimerRef.current) window.clearTimeout(phoneRestartTimerRef.current);
-    phoneRestartTimerRef.current = window.setTimeout(startPhoneRecognition, 250);
-  };
+    phoneRestartTimerRef.current = window.setTimeout(startPhoneRecognition, 300);
+  }, [startPhoneRecognition]);
 
-  const submitPhoneUtterance = () => {
-    const utterance = phoneUtteranceRef.current.trim();
+  const submitPhoneUtterance = useCallback(() => {
+    if (phoneSilenceTimerRef.current) window.clearTimeout(phoneSilenceTimerRef.current);
+    phoneSilenceTimerRef.current = null;
+
+    const utterance = (phoneUtteranceRef.current || phoneLatestTranscriptRef.current).trim();
     phoneUtteranceRef.current = '';
+    phoneLatestTranscriptRef.current = '';
     setPhoneCallSubtitle('');
     if (!utterance || !phoneCallOpenRef.current) return;
     pausePhoneRecognition();
     setPhoneCallState('thinking');
     handleSendMessage(utterance, true, true);
-  };
+  }, []);
 
   const startPhoneCall = useCallback(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -293,6 +297,7 @@ export default function VoiceChatAgent() {
     phoneRecognitionPausedRef.current = false;
     phoneRecognitionRunningRef.current = false;
     phoneUtteranceRef.current = '';
+    phoneLatestTranscriptRef.current = '';
     phoneCallRecognitionAvailableRef.current = true;
     phoneCallGenerationRef.current += 1;
     phoneCallStartedAtRef.current = Date.now();
@@ -301,7 +306,15 @@ export default function VoiceChatAgent() {
     setPhoneCallSubtitle('');
     setPhoneCallState(SpeechRecognition ? 'listening' : 'unsupported');
     setIsPhoneCallOpen(true);
+
+    // Unlock mobile browser audio context immediately on user tap
     unlockAudioPlayer();
+    try {
+      const silentAudio = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA');
+      silentAudio.play().catch(() => {});
+    } catch {
+      // Ignore
+    }
 
     if (!SpeechRecognition) {
       setPhoneCallError(t('Live phone calls require speech recognition in Chrome or Edge.', 'لائیو کال کے لیے Chrome یا Edge میں اسپیچ ریکگنیشن ضروری ہے۔'));
@@ -309,8 +322,10 @@ export default function VoiceChatAgent() {
     }
 
     const recognition = new SpeechRecognition();
+    const isMobile = window.innerWidth < 768;
     recognition.lang = lang === 'ur' ? 'ur-PK' : 'en-US';
-    recognition.continuous = true;
+    // Mobile Chrome works much more reliably with continuous = false
+    recognition.continuous = !isMobile;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
 
@@ -322,22 +337,30 @@ export default function VoiceChatAgent() {
     recognition.onresult = (event) => {
       if (phoneRecognitionPausedRef.current || !phoneCallOpenRef.current) return;
       let interim = '';
-      let receivedFinal = false;
+      let finalChunk = '';
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const transcript = event.results[index][0]?.transcript?.trim() || '';
         if (!transcript) continue;
         if (event.results[index].isFinal) {
-          phoneUtteranceRef.current = `${phoneUtteranceRef.current} ${transcript}`.trim();
-          receivedFinal = true;
+          finalChunk = `${finalChunk} ${transcript}`.trim();
         } else {
-          interim += `${transcript} `;
+          interim = `${interim} ${transcript}`.trim();
         }
       }
+
+      if (finalChunk) {
+        phoneUtteranceRef.current = `${phoneUtteranceRef.current} ${finalChunk}`.trim();
+      }
       const preview = `${phoneUtteranceRef.current} ${interim}`.trim();
-      if (preview) setPhoneCallSubtitle(preview);
-      if (receivedFinal) {
+      phoneLatestTranscriptRef.current = preview;
+
+      if (preview) {
+        setPhoneCallSubtitle(preview);
+        // Reset silence timer on EVERY spoken word (both interim & final) for mobile reliability
         if (phoneSilenceTimerRef.current) window.clearTimeout(phoneSilenceTimerRef.current);
-        phoneSilenceTimerRef.current = window.setTimeout(submitPhoneUtterance, 1600);
+        phoneSilenceTimerRef.current = window.setTimeout(() => {
+          submitPhoneUtterance();
+        }, 1600);
       }
     };
 
@@ -351,6 +374,13 @@ export default function VoiceChatAgent() {
     recognition.onend = () => {
       phoneRecognitionRunningRef.current = false;
       if (!phoneCallOpenRef.current || phoneRecognitionPausedRef.current || !phoneCallRecognitionAvailableRef.current) return;
+
+      // On mobile (continuous=false), if user spoke something and engine ended, submit immediately
+      if (phoneLatestTranscriptRef.current.trim()) {
+        submitPhoneUtterance();
+        return;
+      }
+
       if (phoneRestartTimerRef.current) window.clearTimeout(phoneRestartTimerRef.current);
       phoneRestartTimerRef.current = window.setTimeout(startPhoneRecognition, 300);
     };
@@ -381,12 +411,13 @@ export default function VoiceChatAgent() {
       try {
         recognition.stop();
       } catch {
-        // Recognition may already have stopped.
+        // Ignore
       }
     }
     phoneRecognitionRef.current = null;
     phoneRecognitionRunningRef.current = false;
     phoneUtteranceRef.current = '';
+    phoneLatestTranscriptRef.current = '';
     stopNeuralSpeech();
     setIsSpeaking(false);
     setIsListening(false);
@@ -395,7 +426,6 @@ export default function VoiceChatAgent() {
     setPhoneCallError('');
     setPhoneCallState('listening');
     setIsPhoneCallOpen(false);
-    if (isMobileViewport) setMobileMode('chat');
   };
 
   const voiceCallbacks = {
@@ -461,25 +491,34 @@ export default function VoiceChatAgent() {
         },
       ]);
 
+      const textToSpeak = replyUr || data.speech_text || replyRoman || '';
+
       if (phoneCallTurn) {
         pausePhoneRecognition();
         setPhoneCallState('speaking');
-        playNeuralSpeech(replyUr || data.speech_text || '', selectedVoice, {
-          onStart: () => {
-            setIsSpeaking(true);
-            setPhoneCallState('speaking');
-          },
-          onEnd: () => {
-            setIsSpeaking(false);
-            resumePhoneRecognition();
-          },
-          onError: () => {
-            setIsSpeaking(false);
-            resumePhoneRecognition();
-          },
-        }, speechSpeed);
-      } else if (autoSpeak) {
-        playNeuralSpeech(replyUr, selectedVoice, voiceCallbacks, speechSpeed);
+        setPhoneCallSubtitle(replyRoman || replyUr);
+        if (textToSpeak) {
+          playNeuralSpeech(textToSpeak, selectedVoice, {
+            onStart: () => {
+              setIsSpeaking(true);
+              setPhoneCallState('speaking');
+            },
+            onEnd: () => {
+              setIsSpeaking(false);
+              setPhoneCallSubtitle('');
+              resumePhoneRecognition();
+            },
+            onError: () => {
+              setIsSpeaking(false);
+              setPhoneCallSubtitle('');
+              resumePhoneRecognition();
+            },
+          }, speechSpeed);
+        } else {
+          resumePhoneRecognition();
+        }
+      } else if (autoSpeak && textToSpeak) {
+        playNeuralSpeech(textToSpeak, selectedVoice, voiceCallbacks, speechSpeed);
       }
     } catch (err) {
       if (requestGeneration !== chatGenerationRef.current || (phoneCallTurn && phoneGeneration !== phoneCallGenerationRef.current)) return;
@@ -493,7 +532,10 @@ export default function VoiceChatAgent() {
           time: 'Error',
         },
       ]);
-      if (phoneCallTurn) resumePhoneRecognition();
+      if (phoneCallTurn) {
+        setPhoneCallError(err.message);
+        resumePhoneRecognition();
+      }
     } finally {
       if (requestGeneration === chatGenerationRef.current && (!phoneCallTurn || phoneGeneration === phoneCallGenerationRef.current)) setIsThinking(false);
     }
@@ -622,300 +664,380 @@ export default function VoiceChatAgent() {
 
       {!isMobileViewport && (
         <div className="mx-auto max-w-5xl">
-      <div className="bg-white rounded-2xl shadow-md border border-gray-200/90 overflow-hidden">
-        <div className="bg-[#14452F] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => {
-                stopNeuralSpeech();
-                setActivePage('dashboard');
-              }}
-              className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <h1 className="text-lg font-bold tracking-tight">
-              {t('Voice & Chat Agri-Doctor', 'وائس اور چیٹ ایگری ڈاکٹر')}
-            </h1>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            <button type="button" onClick={startPhoneCall} className="inline-flex items-center gap-1.5 rounded-full border border-lime-200/60 bg-gradient-to-r from-[#7ef263] to-[#34d399] px-3 py-1.5 text-[10px] font-extrabold text-[#062417] shadow-md shadow-emerald-950/30 transition hover:brightness-105">
-              <PhoneCall className="h-3.5 w-3.5" />{t('Make Voice Call', 'وائس کال کریں')}
-            </button>
-            <button type="button" onClick={() => setIsHistoryOpen(true)} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-white/20">
-              <History className="h-3.5 w-3.5" />{t('Chat History', 'چیٹ کی تاریخ')}
-            </button>
-            <button type="button" onClick={handleClearChat} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-white/20" title={t('Clear Chat', 'چیٹ صاف کریں')}>
-              <Trash2 className="h-3.5 w-3.5" />{t('Clear Chat', 'چیٹ صاف کریں')}
-            </button>
-            <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-bold text-white">
-              <Sparkles className="w-3.5 h-3.5 text-[#6EE7B7]" />
-              {t('Pakistani Agri-Doctor (Roman English + Urdu)', 'پاکستانی ایگری ڈاکٹر')}
-            </span>
-          </div>
-        </div>
-
-        <div className="grid min-h-[calc(100dvh-11rem)] grid-cols-1 md:min-h-[490px] md:grid-cols-12">
-          {/* Left: Voice Call + Voice Selector Dropdown */}
-          <div className="hidden md:col-span-5 md:flex bg-[#FAFBF8] border-b md:border-b-0 md:border-r border-gray-200 p-5 flex-col items-center justify-between text-center">
-            <div className="w-full space-y-2.5">
-              <div className="inline-block text-xs font-bold uppercase tracking-wider text-[#14452F] bg-emerald-100/70 px-3 py-1 rounded-full">
-                {t('Live AI Voice Call', 'لائیو اے آئی وائس کال')}
-              </div>
-
-              {/* Pakistani Natural Voice Selector Dropdown + Speed Control */}
-              <div className="bg-white border border-gray-200 rounded-xl p-2.5 shadow-2xs text-left space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[11px] font-bold text-[#14452F] flex items-center gap-1">
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>{t('Pakistani Voice', 'پاکستانی آواز منتخب کریں')}</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleTestSelectedVoice}
-                    className="text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-[#14452F] px-2 py-0.5 rounded-md transition cursor-pointer"
-                  >
-                    {t('Test Voice', 'ٹیسٹ کریں')}
-                  </button>
-                </div>
-
-                <select
-                  value={selectedVoice}
-                  onChange={(e) => {
+          <div className="bg-white rounded-2xl shadow-md border border-gray-200/90 overflow-hidden">
+            <div className="bg-[#14452F] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => {
                     stopNeuralSpeech();
-                    setIsSpeaking(false);
-                    setSelectedVoice(e.target.value);
-                    setSelectedNeuralVoice(e.target.value);
+                    setActivePage('dashboard');
                   }}
-                  className="w-full bg-[#F4F6F0] border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#14452F]/30 cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer"
                 >
-                  {PAKISTANI_VOICES.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <h1 className="text-lg font-bold tracking-tight">
+                  {t('Voice & Chat Agri-Doctor', 'وائس اور چیٹ ایگری ڈاکٹر')}
+                </h1>
+              </div>
 
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-[11px] font-bold text-gray-600 flex items-center gap-1">
-                    <Gauge className="w-3.5 h-3.5 text-[#14452F]" />
-                    <span>{t('Reading Speed', 'رفتار')}</span>
-                  </span>
-                  <select
-                    value={speechSpeed}
-                    onChange={(e) => setSpeechSpeed(Number(e.target.value))}
-                    className="bg-[#F4F6F0] border border-gray-200 rounded-lg px-2 py-1 text-[11px] font-bold text-[#14452F] focus:outline-none cursor-pointer"
-                  >
-                    {SPEED_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <button type="button" onClick={startPhoneCall} className="inline-flex items-center gap-1.5 rounded-full border border-lime-200/60 bg-gradient-to-r from-[#7ef263] to-[#34d399] px-3 py-1.5 text-[10px] font-extrabold text-[#062417] shadow-md shadow-emerald-950/30 transition hover:brightness-105">
+                  <PhoneCall className="h-3.5 w-3.5" />{t('Make Voice Call', 'وائس کال کریں')}
+                </button>
+                <button type="button" onClick={() => setIsHistoryOpen(true)} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-white/20">
+                  <History className="h-3.5 w-3.5" />{t('Chat History', 'چیٹ کی تاریخ')}
+                </button>
+                <button type="button" onClick={handleClearChat} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-[10px] font-bold text-white transition hover:bg-white/20" title={t('Clear Chat', 'چیٹ صاف کریں')}>
+                  <Trash2 className="h-3.5 w-3.5" />{t('Clear Chat', 'چیٹ صاف کریں')}
+                </button>
+                <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-bold text-white">
+                  <Sparkles className="w-3.5 h-3.5 text-[#6EE7B7]" />
+                  {t('Pakistani Agri-Doctor (Roman English + Urdu)', 'پاکستانی ایگری ڈاکٹر')}
+                </span>
               </div>
             </div>
 
-            <div className="my-4 flex flex-col items-center">
-              <button
-                onClick={toggleVoiceMic}
-                className={`relative w-24 h-24 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
-                  isListening
-                    ? 'bg-red-600 ring-8 ring-red-100 scale-105'
-                    : isSpeaking
-                    ? 'bg-emerald-700 ring-8 ring-emerald-200 scale-105'
-                    : 'bg-[#1B5E20] hover:bg-[#14452F] ring-8 ring-emerald-100'
-                }`}
-              >
-                {isListening ? (
-                  <MicOff className="w-10 h-10 text-white animate-pulse" />
-                ) : (
-                  <Mic className="w-10 h-10 text-white" />
-                )}
-              </button>
+            <div className="grid min-h-[calc(100dvh-11rem)] grid-cols-1 md:min-h-[490px] md:grid-cols-12">
+              <div className="hidden md:col-span-5 md:flex bg-[#FAFBF8] border-b md:border-b-0 md:border-r border-gray-200 p-5 flex-col items-center justify-between text-center">
+                <div className="w-full space-y-2.5">
+                  <div className="inline-block text-xs font-bold uppercase tracking-wider text-[#14452F] bg-emerald-100/70 px-3 py-1 rounded-full">
+                    {t('Live AI Voice Call', 'لائیو اے آئی وائس کال')}
+                  </div>
 
-              <p className="mt-3 text-sm font-bold text-gray-900">
-                {isListening ? t('Listening...', 'سن رہا ہوں...') : voiceStatus}
-              </p>
+                  <div className="bg-white border border-gray-200 rounded-xl p-2.5 shadow-2xs text-left space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold text-[#14452F] flex items-center gap-1">
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span>{t('Pakistani Voice', 'پاکستانی آواز منتخب کریں')}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleTestSelectedVoice}
+                        className="text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-[#14452F] px-2 py-0.5 rounded-md transition cursor-pointer"
+                      >
+                        {t('Test Voice', 'ٹیسٹ کریں')}
+                      </button>
+                    </div>
 
-              <div className="flex items-center justify-center gap-1 h-8 mt-2">
-                {[14, 24, 32, 18, 28, 36, 22, 30, 16, 26, 34, 20, 28, 14].map((h, idx) => (
-                  <span
-                    key={idx}
-                    style={{ height: activeWave ? `${h}px` : `${Math.max(8, h * 0.55)}px` }}
-                    className={`w-1 rounded-full transition-all duration-300 ${
-                      idx % 2 === 0 ? 'bg-[#14452F]' : 'bg-sky-500'
-                    } ${activeWave ? 'animate-pulse' : ''}`}
-                  />
-                ))}
-              </div>
-
-              <p className="text-[11px] font-semibold text-gray-500 mt-1">
-                ({activeVoiceObj.label})
-              </p>
-            </div>
-
-            <button
-              onClick={handleEndCall}
-              className="w-11 h-11 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-md transition cursor-pointer"
-              title={t('End Call / Stop Voice', 'کال ختم کریں')}
-            >
-              <PhoneOff className="w-5 h-5" />
-            </button>
-          </div>
-
-          {/* Right: Smart Chat */}
-          <div className="flex min-h-[calc(100dvh-11rem)] flex-col bg-[#F4F6F0]/60 md:col-span-7 md:min-h-0">
-            <div className="min-h-0 flex-1 overflow-y-auto p-5 max-h-[calc(100dvh-17rem)] space-y-4 md:max-h-[385px]">
-              {!messages.length && !isThinking && (
-                <div className="flex min-h-40 flex-col items-center justify-center text-center">
-                  <Bot className="h-8 w-8 text-emerald-800/50" />
-                  <p className="mt-2 text-sm font-semibold text-gray-600">{t('Ask your first farming question to start a conversation.', 'گفتگو شروع کرنے کے لیے اپنا پہلا زرعی سوال پوچھیں۔')}</p>
-                </div>
-              )}
-              {messages.map((msg) => {
-                const isUrduShown = !!translatedIds[msg.id];
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex items-end gap-2.5 ${
-                      msg.sender === 'user' ? 'justify-end' : 'justify-start'
-                    }`}
-                  >
-                    {msg.sender === 'ai' && (
-                      <div className="w-8 h-8 rounded-full bg-[#14452F] text-white flex items-center justify-center shrink-0">
-                        <Bot className="w-4 h-4 text-[#6EE7B7]" />
-                      </div>
-                    )}
-
-                    <div
-                      className={`max-w-[84%] rounded-2xl px-4 py-2.5 shadow-2xs ${
-                        msg.sender === 'user'
-                          ? 'bg-[#DCF8C6] text-gray-900 rounded-br-sm'
-                          : 'bg-white text-gray-800 border border-gray-200/80 rounded-bl-sm'
-                      }`}
+                    <select
+                      value={selectedVoice}
+                      onChange={(e) => {
+                        stopNeuralSpeech();
+                        setIsSpeaking(false);
+                        setSelectedVoice(e.target.value);
+                        setSelectedNeuralVoice(e.target.value);
+                      }}
+                      className="w-full bg-[#F4F6F0] border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#14452F]/30 cursor-pointer"
                     >
-                      <p className="text-sm leading-relaxed font-medium whitespace-pre-line">
-                        {msg.text}
-                      </p>
+                      {PAKISTANI_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
 
-                      {msg.sender === 'ai' && isUrduShown && msg.textUr && (
-                        <div
-                          dir="rtl"
-                          className="mt-2.5 pt-2.5 border-t border-emerald-100 text-right text-sm leading-loose font-semibold text-[#14452F] bg-emerald-50/60 rounded-xl px-3 py-2"
-                        >
-                          {msg.textUr}
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-3 mt-2">
-                        {msg.sender === 'ai' && msg.textUr ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleUrduTranslation(msg.id)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#14452F] hover:text-emerald-700 bg-emerald-50 hover:bg-emerald-100/80 px-2.5 py-0.5 rounded-md transition cursor-pointer"
-                          >
-                            <Languages className="w-3.5 h-3.5" />
-                            <span>{isUrduShown ? 'Hide Urdu' : 'Translate in Urdu'}</span>
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                        <span className="text-[10px] text-gray-400">{msg.time}</span>
-                      </div>
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[11px] font-bold text-gray-600 flex items-center gap-1">
+                        <Gauge className="w-3.5 h-3.5 text-[#14452F]" />
+                        <span>{t('Reading Speed', 'رفتار')}</span>
+                      </span>
+                      <select
+                        value={speechSpeed}
+                        onChange={(e) => setSpeechSpeed(Number(e.target.value))}
+                        className="bg-[#F4F6F0] border border-gray-200 rounded-lg px-2 py-1 text-[11px] font-bold text-[#14452F] focus:outline-none cursor-pointer"
+                      >
+                        {SPEED_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
-                );
-              })}
-
-              {isThinking && (
-                <div className="text-xs font-bold text-[#14452F] px-2 animate-pulse">
-                  {t(
-                    'Agri-Doctor is checking Pakistan market rates...',
-                    'ایگری ڈاکٹر پاکستانی ریٹس اور علاج چیک کر رہا ہے...'
-                  )}
                 </div>
-              )}
-              <div ref={chatEndRef} />
+
+                <div className="my-4 flex flex-col items-center">
+                  <button
+                    onClick={toggleVoiceMic}
+                    className={`relative w-24 h-24 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
+                      isListening
+                        ? 'bg-red-600 ring-8 ring-red-100 scale-105'
+                        : isSpeaking
+                        ? 'bg-emerald-700 ring-8 ring-emerald-200 scale-105'
+                        : 'bg-[#1B5E20] hover:bg-[#14452F] ring-8 ring-emerald-100'
+                    }`}
+                  >
+                    {isListening ? (
+                      <MicOff className="w-10 h-10 text-white animate-pulse" />
+                    ) : (
+                      <Mic className="w-10 h-10 text-white" />
+                    )}
+                  </button>
+
+                  <p className="mt-3 text-sm font-bold text-gray-900">
+                    {isListening ? t('Listening...', 'سن رہا ہوں...') : voiceStatus}
+                  </p>
+
+                  <div className="flex items-center justify-center gap-1 h-8 mt-2">
+                    {[14, 24, 32, 18, 28, 36, 22, 30, 16, 26, 34, 20, 28, 14].map((h, idx) => (
+                      <span
+                        key={idx}
+                        style={{ height: activeWave ? `${h}px` : `${Math.max(8, h * 0.55)}px` }}
+                        className={`w-1 rounded-full transition-all duration-300 ${
+                          idx % 2 === 0 ? 'bg-[#14452F]' : 'bg-sky-500'
+                        } ${activeWave ? 'animate-pulse' : ''}`}
+                      />
+                    ))}
+                  </div>
+
+                  <p className="text-[11px] font-semibold text-gray-500 mt-1">
+                    ({activeVoiceObj.label})
+                  </p>
+                </div>
+
+                <button
+                  onClick={handleEndCall}
+                  className="w-11 h-11 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-md transition cursor-pointer"
+                  title={t('End Call / Stop Voice', 'کال ختم کریں')}
+                >
+                  <PhoneOff className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex min-h-[calc(100dvh-11rem)] flex-col bg-[#F4F6F0]/60 md:col-span-7 md:min-h-0">
+                <div className="min-h-0 flex-1 overflow-y-auto p-5 max-h-[calc(100dvh-17rem)] space-y-4 md:max-h-[385px]">
+                  {!messages.length && !isThinking && (
+                    <div className="flex min-h-40 flex-col items-center justify-center text-center">
+                      <Bot className="h-8 w-8 text-emerald-800/50" />
+                      <p className="mt-2 text-sm font-semibold text-gray-600">{t('Ask your first farming question to start a conversation.', 'گفتگو شروع کرنے کے لیے اپنا پہلا زرعی سوال پوچھیں۔')}</p>
+                    </div>
+                  )}
+                  {messages.map((msg) => {
+                    const isUrduShown = !!translatedIds[msg.id];
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex items-end gap-2.5 ${
+                          msg.sender === 'user' ? 'justify-end' : 'justify-start'
+                        }`}
+                      >
+                        {msg.sender === 'ai' && (
+                          <div className="w-8 h-8 rounded-full bg-[#14452F] text-white flex items-center justify-center shrink-0">
+                            <Bot className="w-4 h-4 text-[#6EE7B7]" />
+                          </div>
+                        )}
+
+                        <div
+                          className={`max-w-[84%] rounded-2xl px-4 py-2.5 shadow-2xs ${
+                            msg.sender === 'user'
+                              ? 'bg-[#DCF8C6] text-gray-900 rounded-br-sm'
+                              : 'bg-white text-gray-800 border border-gray-200/80 rounded-bl-sm'
+                          }`}
+                        >
+                          <p className="text-sm leading-relaxed font-medium whitespace-pre-line">
+                            {msg.text}
+                          </p>
+
+                          {msg.sender === 'ai' && isUrduShown && msg.textUr && (
+                            <div
+                              dir="rtl"
+                              className="mt-2.5 pt-2.5 border-t border-emerald-100 text-right text-sm leading-loose font-semibold text-[#14452F] bg-emerald-50/60 rounded-xl px-3 py-2"
+                            >
+                              {msg.textUr}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-3 mt-2">
+                            {msg.sender === 'ai' && msg.textUr ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleUrduTranslation(msg.id)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#14452F] hover:text-emerald-700 bg-emerald-50 hover:bg-emerald-100/80 px-2.5 py-0.5 rounded-md transition cursor-pointer"
+                              >
+                                <Languages className="w-3.5 h-3.5" />
+                                <span>{isUrduShown ? 'Hide Urdu' : 'Translate in Urdu'}</span>
+                              </button>
+                            ) : (
+                              <span />
+                            )}
+                            <span className="text-[10px] text-gray-400">{msg.time}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {isThinking && (
+                    <div className="text-xs font-bold text-[#14452F] px-2 animate-pulse">
+                      {t(
+                        'Agri-Doctor is checking Pakistan market rates...',
+                        'ایگری ڈاکٹر پاکستانی ریٹس اور علاج چیک کر رہا ہے...'
+                      )}
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }}
+                  className="p-3 bg-white border-t border-gray-200 flex items-center gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={toggleVoiceMic}
+                    className="p-2.5 rounded-full text-[#14452F] hover:bg-emerald-50 transition cursor-pointer"
+                  >
+                    <Mic className="w-5 h-5" />
+                  </button>
+
+                  <input
+                    type="text"
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder={t(
+                      'Fasal ki bimari, khad ya PKR rate poochein...',
+                      'فصل کی بیماری، کھاد یا پاکستانی ریٹ پوچھیں...'
+                    )}
+                    className="flex-1 bg-[#F4F6F0] rounded-full px-4 py-2.5 text-sm text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#14452F]/30"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={isThinking}
+                    className="w-10 h-10 rounded-full bg-[#14452F] hover:bg-[#0E3322] disabled:opacity-50 text-white flex items-center justify-center shadow-sm transition cursor-pointer"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSendMessage();
-              }}
-              className="p-3 bg-white border-t border-gray-200 flex items-center gap-2"
-            >
-              <button
-                type="button"
-                onClick={toggleVoiceMic}
-                className="p-2.5 rounded-full text-[#14452F] hover:bg-emerald-50 transition cursor-pointer"
-              >
-                <Mic className="w-5 h-5" />
-              </button>
-
-              <input
-                type="text"
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder={t(
-                  'Fasal ki bimari, khad ya PKR rate poochein...',
-                  'فصل کی بیماری، کھاد یا پاکستانی ریٹ پوچھیں...'
-                )}
-                className="flex-1 bg-[#F4F6F0] rounded-full px-4 py-2.5 text-sm text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#14452F]/30"
-              />
-
-              <button
-                type="submit"
-                disabled={isThinking}
-                className="w-10 h-10 rounded-full bg-[#14452F] hover:bg-[#0E3322] disabled:opacity-50 text-white flex items-center justify-center shadow-sm transition cursor-pointer"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
           </div>
         </div>
-        </div>
-      </div>
       )}
 
       {isPhoneCallOpen && (
-        <section role="dialog" aria-modal="true" aria-label="AgriSense AI phone call" className="fixed inset-0 z-[60] flex min-h-screen flex-col items-center justify-between overflow-y-auto bg-gradient-to-br from-[#03170e] via-[#0b3b27] to-[#061d13] px-5 py-8 text-white sm:py-12">
-          <div className="absolute inset-0 opacity-20" aria-hidden="true" style={{ backgroundImage: 'radial-gradient(circle at 50% 35%, rgba(126,242,99,.35), transparent 32%)' }} />
-          <div className="relative z-10 flex w-full max-w-lg items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-bold text-emerald-100"><PhoneCall className="h-4 w-4" />AgriSense AI</div>
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-mono text-emerald-50 backdrop-blur-md"><Clock3 className="h-3.5 w-3.5" />{formatCallDuration(phoneCallSeconds)}</div>
-          </div>
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-label="AgriSense AI phone call"
+          className="fixed inset-0 z-[9999] flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-gradient-to-br from-[#03170e] via-[#0b3b27] to-[#061d13] px-5 py-4 text-white sm:py-8"
+        >
+          <div
+            className="pointer-events-none absolute inset-0 opacity-20"
+            aria-hidden="true"
+            style={{ backgroundImage: 'radial-gradient(circle at 50% 35%, rgba(126,242,99,.35), transparent 32%)' }}
+          />
 
-          <div className="relative z-10 flex w-full max-w-lg flex-1 flex-col items-center justify-center py-8 text-center">
-            <div className="relative mb-8 flex h-36 w-36 items-center justify-center">
-              {(phoneCallState === 'listening' || phoneCallState === 'speaking') && <span className="absolute inset-0 animate-ping rounded-full border border-emerald-200/30" />}
-              <span className="absolute inset-3 rounded-full border border-emerald-300/25 bg-emerald-100/5 shadow-[0_0_70px_rgba(74,222,128,.18)]" />
-              <span className="relative flex h-24 w-24 items-center justify-center rounded-full border border-emerald-200/30 bg-[#14452F] shadow-xl"><Bot className="h-11 w-11 text-emerald-200" /></span>
+          {/* Top Bar with Back Arrow + Timer */}
+          <div className="relative z-10 mx-auto flex w-full max-w-lg shrink-0 items-center justify-between">
+            <button
+              type="button"
+              onClick={endPhoneCall}
+              aria-label="Back to Agri-Doctor"
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-bold text-emerald-50 backdrop-blur-md transition active:scale-95 hover:bg-white/20"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>{t('Back', 'واپس')}</span>
+            </button>
+
+            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-100">
+              <PhoneCall className="h-3.5 w-3.5" />
+              <span>AgriSense AI</span>
             </div>
 
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-200">AgriSense AI — Live Agri-Doctor</p>
-            <h2 className="mt-2 text-2xl font-black sm:text-3xl">{activeVoiceObj.shortName}</h2>
-            <p className="mt-1 text-sm text-emerald-50/65">{activeVoiceObj.label}</p>
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-mono text-emerald-50 backdrop-blur-md">
+              <Clock3 className="h-3.5 w-3.5" />
+              {formatCallDuration(phoneCallSeconds)}
+            </div>
+          </div>
 
-            <div className="mt-8 flex h-12 items-center justify-center gap-1.5" aria-hidden="true">
+          {/* Center Avatar & Live Status */}
+          <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-lg flex-1 flex-col items-center justify-center py-2 text-center">
+            <div className="relative mb-4 flex h-24 w-24 shrink-0 items-center justify-center sm:mb-6 sm:h-32 sm:w-32">
+              {(phoneCallState === 'listening' || phoneCallState === 'speaking') && (
+                <span className="absolute inset-0 animate-ping rounded-full border border-emerald-200/30" />
+              )}
+              <span className="absolute inset-2 rounded-full border border-emerald-300/25 bg-emerald-100/5 shadow-[0_0_70px_rgba(74,222,128,.18)]" />
+              <span className="relative flex h-16 w-16 items-center justify-center rounded-full border border-emerald-200/30 bg-[#14452F] shadow-xl sm:h-22 sm:w-22">
+                <Bot className="h-8 w-8 text-emerald-200 sm:h-10 sm:w-10" />
+              </span>
+            </div>
+
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-200 sm:text-xs">
+              AgriSense AI — Live Agri-Doctor
+            </p>
+            <h2 className="mt-1 text-xl font-black sm:text-3xl">{activeVoiceObj.shortName}</h2>
+            <p className="mt-0.5 text-xs text-emerald-50/65 sm:text-sm">{activeVoiceObj.label}</p>
+
+            <div className="mt-4 flex h-9 shrink-0 items-center justify-center gap-1.5 sm:mt-6 sm:h-12" aria-hidden="true">
               {[16, 28, 20, 38, 24, 34, 18, 30, 42, 22, 32, 18, 36, 24, 14].map((height, index) => (
-                <span key={index} className={`w-1.5 rounded-full transition-all ${phoneCallState === 'thinking' ? 'bg-amber-300/75' : phoneCallState === 'speaking' ? 'bg-lime-300' : 'bg-emerald-200'} ${phoneCallState === 'listening' || phoneCallState === 'speaking' ? 'animate-pulse' : ''}`} style={{ height: `${phoneCallState === 'thinking' ? Math.max(8, height * 0.4) : height}px`, animationDelay: `${index * 45}ms` }} />
+                <span
+                  key={index}
+                  className={`w-1 rounded-full transition-all sm:w-1.5 ${
+                    phoneCallState === 'thinking'
+                      ? 'bg-amber-300/75'
+                      : phoneCallState === 'speaking'
+                      ? 'bg-lime-300'
+                      : 'bg-emerald-200'
+                  } ${phoneCallState === 'listening' || phoneCallState === 'speaking' ? 'animate-pulse' : ''}`}
+                  style={{
+                    height: `${phoneCallState === 'thinking' ? Math.max(8, height * 0.4) : height * 0.8}px`,
+                    animationDelay: `${index * 45}ms`,
+                  }}
+                />
               ))}
             </div>
 
-            <p className="mt-4 text-base font-bold text-white">
-              {phoneCallState === 'thinking' ? t('Thinking...', 'سوچ رہا ہوں...') : phoneCallState === 'speaking' ? t('Speaking...', 'جواب دے رہا ہوں...') : phoneCallState === 'unsupported' ? t('Microphone unavailable', 'مائیک دستیاب نہیں') : t('Listening — Bolein...', 'سن رہا ہوں — بولیے...')}
+            <p className="mt-3 text-sm font-bold text-white sm:text-base">
+              {phoneCallState === 'thinking'
+                ? t('Thinking...', 'سوچ رہا ہوں...')
+                : phoneCallState === 'speaking'
+                ? t('Speaking...', 'جواب دے رہا ہوں...')
+                : phoneCallState === 'unsupported'
+                ? t('Microphone unavailable', 'مائیک دستیاب نہیں')
+                : t('Listening — Bolein...', 'سن رہا ہوں — بولیے...')}
             </p>
-            <div aria-live="polite" className="mt-3 min-h-14 w-full rounded-2xl border border-white/10 bg-black/15 px-4 py-3 text-sm leading-6 text-emerald-50/80 backdrop-blur-sm">
-              {phoneCallError || phoneCallSubtitle || (phoneCallState === 'thinking' ? t('Checking your farming question…', 'آپ کے زرعی سوال کا جواب تیار ہو رہا ہے…') : t('Speak naturally. I will wait for your pause before replying.', 'آرام سے بات کریں؛ جواب دینے سے پہلے آپ کے وقفے کا انتظار ہوگا۔'))}
+
+            <div
+              aria-live="polite"
+              className="mt-2.5 max-h-24 w-full overflow-y-auto rounded-2xl border border-white/10 bg-black/20 px-4 py-2.5 text-xs leading-5 text-emerald-50/85 backdrop-blur-sm sm:text-sm"
+            >
+              {phoneCallError ||
+                phoneCallSubtitle ||
+                (phoneCallState === 'thinking'
+                  ? t('Checking your farming question…', 'آپ کے زرعی سوال کا جواب تیار ہو رہا ہے…')
+                  : t('Speak naturally. I will wait for your pause before replying.', 'آرام سے بات کریں؛ جواب دینے سے پہلے آپ کے وقفے کا انتظار ہوگا۔'))}
             </div>
           </div>
 
-          <div className="relative z-10 flex w-full max-w-lg flex-col items-center gap-3">
-            <button type="button" onClick={endPhoneCall} aria-label="End call" className="flex h-16 w-16 items-center justify-center rounded-full bg-rose-600 text-white shadow-[0_10px_35px_rgba(244,63,94,.35)] transition hover:scale-105 hover:bg-rose-700"><PhoneOff className="h-7 w-7" /></button>
-            <span className="text-xs font-semibold text-emerald-100/70">{t('End Call', 'کال ختم کریں')}</span>
+          {/* Bottom Controls: Always visible on mobile */}
+          <div className="relative z-10 mx-auto flex w-full max-w-lg shrink-0 items-center justify-center gap-6 pb-2">
+            {phoneCallSubtitle && phoneCallState === 'listening' && (
+              <button
+                type="button"
+                onClick={submitPhoneUtterance}
+                className="flex h-14 items-center gap-1.5 rounded-full bg-emerald-500 px-5 text-xs font-extrabold text-[#062417] shadow-lg transition active:scale-95"
+              >
+                <Send className="h-4 w-4" />
+                <span>{t('Send Now', 'بھیجیں')}</span>
+              </button>
+            )}
+
+            <div className="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                onClick={endPhoneCall}
+                aria-label="End call"
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-600 text-white shadow-[0_10px_35px_rgba(244,63,94,.45)] transition active:scale-95 hover:bg-rose-700 sm:h-16 sm:w-16"
+              >
+                <PhoneOff className="h-6 w-6 sm:h-7 sm:w-7" />
+              </button>
+              <span className="text-[11px] font-semibold text-emerald-100/80">{t('End Call', 'کال ختم کریں')}</span>
+            </div>
           </div>
         </section>
       )}
