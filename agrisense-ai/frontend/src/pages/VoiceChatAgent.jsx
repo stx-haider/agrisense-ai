@@ -153,17 +153,33 @@ export default function VoiceChatAgent() {
     return () => window.clearInterval(timerId);
   }, [isPhoneCallOpen]);
 
-  // Lock background page scroll whenever mobile chat or phone call is open
+  // Hard-lock document scroll on mobile when chat or voice call is open
   useEffect(() => {
     if (!isMobileViewport) return undefined;
     if (mobileMode === 'chat' || isPhoneCallOpen) {
-      const prevOverflow = document.body.style.overflow;
-      const prevOverscroll = document.body.style.overscrollBehavior;
-      document.body.style.overflow = 'hidden';
-      document.body.style.overscrollBehavior = 'none';
+      const html = document.documentElement;
+      const body = document.body;
+      const prevHtmlOverflow = html.style.overflow;
+      const prevBodyOverflow = body.style.overflow;
+      const prevBodyPosition = body.style.position;
+      const prevBodyInset = body.style.inset;
+      const prevBodyWidth = body.style.width;
+      const prevOverscroll = body.style.overscrollBehavior;
+
+      html.style.overflow = 'hidden';
+      body.style.overflow = 'hidden';
+      body.style.position = 'fixed';
+      body.style.inset = '0';
+      body.style.width = '100%';
+      body.style.overscrollBehavior = 'none';
+
       return () => {
-        document.body.style.overflow = prevOverflow;
-        document.body.style.overscrollBehavior = prevOverscroll;
+        html.style.overflow = prevHtmlOverflow;
+        body.style.overflow = prevBodyOverflow;
+        body.style.position = prevBodyPosition;
+        body.style.inset = prevBodyInset;
+        body.style.width = prevBodyWidth;
+        body.style.overscrollBehavior = prevOverscroll;
       };
     }
     return undefined;
@@ -323,7 +339,6 @@ export default function VoiceChatAgent() {
     setPhoneCallState(SpeechRecognition ? 'listening' : 'unsupported');
     setIsPhoneCallOpen(true);
 
-    // Unlock mobile browser audio context immediately on user tap
     unlockAudioPlayer();
     try {
       const silentAudio = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA');
@@ -644,17 +659,52 @@ export default function VoiceChatAgent() {
       )}
 
       {isMobileViewport && mobileMode === 'chat' && (
-        <div className="fixed inset-x-0 bottom-0 top-14 z-30 mx-auto flex w-full max-w-md flex-col overflow-hidden overscroll-none border-t border-gray-200 bg-white shadow-md">
-          <header className="flex shrink-0 touch-none items-center justify-between bg-[#14452F] px-3 py-3 text-white">
-            <button type="button" onClick={() => setMobileMode('launcher')} className="rounded-lg p-2 hover:bg-white/10" aria-label="Back"><ArrowLeft className="h-5 w-5" /></button>
-            <p className="text-sm font-black">Agri-Doctor Chat</p>
-            <div className="flex items-center gap-1">
-              <button type="button" onClick={startPhoneCall} className="rounded-full bg-gradient-to-r from-[#7ef263] to-[#34d399] p-2 text-[#062417]" aria-label="Make a Voice Call"><PhoneCall className="h-4 w-4" /></button>
-              <button type="button" onClick={() => setIsHistoryOpen(true)} className="rounded-lg p-2 text-white/90" aria-label="Chat History"><History className="h-5 w-5" /></button>
+        <div className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden overscroll-none bg-white">
+          <header className="flex shrink-0 touch-none select-none items-center justify-between bg-[#14452F] px-3 py-3 text-white shadow-sm">
+            <button
+              type="button"
+              onClick={() => setMobileMode('launcher')}
+              className="rounded-lg p-2 hover:bg-white/10 active:scale-95"
+              aria-label="Back"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+            <p className="text-sm font-black tracking-tight">Agri-Doctor Chat</p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={startPhoneCall}
+                className="rounded-full bg-gradient-to-r from-[#7ef263] to-[#34d399] p-2 text-[#062417] active:scale-95"
+                aria-label="Make a Voice Call"
+              >
+                <PhoneCall className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsHistoryOpen(true)}
+                className="rounded-lg p-2 text-white/90 hover:bg-white/10 active:scale-95"
+                aria-label="Chat History"
+              >
+                <History className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleClearChat}
+                className="rounded-lg p-2 text-white/90 hover:bg-white/10 active:scale-95"
+                aria-label="Clear Chat"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
             </div>
           </header>
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#F4F6F0]/60 p-3">
-            {!messages.length && !isThinking && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm font-semibold text-gray-500"><Bot className="mb-2 h-8 w-8 text-emerald-800/50" />{t('Ask your first farming question.', 'اپنا پہلا زرعی سوال پوچھیں۔')}</div>}
+
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#F4F6F0]/70 p-3">
+            {!messages.length && !isThinking && (
+              <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm font-semibold text-gray-500">
+                <Bot className="mb-2 h-8 w-8 text-emerald-800/50" />
+                {t('Ask your first farming question.', 'اپنا پہلا زرعی سوال پوچھیں۔')}
+              </div>
+            )}
             {messages.map((msg) => (
               <div key={msg.id} className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <div className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${msg.sender === 'user' ? 'rounded-br-sm bg-[#DCF8C6] text-gray-900' : 'rounded-bl-sm border border-gray-200 bg-white text-gray-800'}`}>
@@ -667,10 +717,36 @@ export default function VoiceChatAgent() {
             {isThinking && <div className="animate-pulse text-xs font-bold text-[#14452F]">{t('Agri-Doctor is answering...', 'ایگری ڈاکٹر جواب دے رہا ہے...')}</div>}
             <div ref={chatEndRef} />
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); handleSendMessage(); }} className="flex shrink-0 touch-none items-center gap-2 border-t border-gray-200 bg-white p-3">
-            <button type="button" onClick={toggleVoiceMic} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-[#14452F]" aria-label="Quick microphone"><Mic className="h-5 w-5" /></button>
-            <input value={inputText} onChange={(e) => setInputText(e.target.value)} placeholder={t('Ask a farming question...', 'زرعی سوال پوچھیں...')} className="min-w-0 flex-1 rounded-full bg-[#F4F6F0] px-4 py-2.5 text-sm outline-none" />
-            <button type="submit" disabled={isThinking} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#14452F] text-white disabled:opacity-50" aria-label="Send"><Send className="h-4 w-4" /></button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSendMessage();
+            }}
+            className="flex shrink-0 touch-none items-center gap-2 border-t border-gray-200 bg-white p-3"
+          >
+            <button
+              type="button"
+              onClick={toggleVoiceMic}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${isListening ? 'bg-red-600 text-white animate-pulse' : 'bg-emerald-50 text-[#14452F]'}`}
+              aria-label="Quick microphone"
+            >
+              {isListening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            </button>
+            <input
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder={t('Ask a farming question...', 'زرعی سوال پوچھیں...')}
+              className="min-w-0 flex-1 rounded-full bg-[#F4F6F0] px-4 py-2.5 text-sm outline-none"
+            />
+            <button
+              type="submit"
+              disabled={isThinking}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#14452F] text-white disabled:opacity-50 active:scale-95"
+              aria-label="Send"
+            >
+              <Send className="h-4 w-4" />
+            </button>
           </form>
         </div>
       )}
