@@ -153,7 +153,7 @@ export default function VoiceChatAgent() {
     return () => window.clearInterval(timerId);
   }, [isPhoneCallOpen]);
 
-  // Hard-lock document scroll on mobile when chat or voice call is open
+  // Lock page scroll on mobile while keeping top header & bottom nav bar visible
   useEffect(() => {
     if (!isMobileViewport) return undefined;
     if (mobileMode === 'chat' || isPhoneCallOpen) {
@@ -161,24 +161,15 @@ export default function VoiceChatAgent() {
       const body = document.body;
       const prevHtmlOverflow = html.style.overflow;
       const prevBodyOverflow = body.style.overflow;
-      const prevBodyPosition = body.style.position;
-      const prevBodyInset = body.style.inset;
-      const prevBodyWidth = body.style.width;
       const prevOverscroll = body.style.overscrollBehavior;
 
       html.style.overflow = 'hidden';
       body.style.overflow = 'hidden';
-      body.style.position = 'fixed';
-      body.style.inset = '0';
-      body.style.width = '100%';
       body.style.overscrollBehavior = 'none';
 
       return () => {
         html.style.overflow = prevHtmlOverflow;
         body.style.overflow = prevBodyOverflow;
-        body.style.position = prevBodyPosition;
-        body.style.inset = prevBodyInset;
-        body.style.width = prevBodyWidth;
         body.style.overscrollBehavior = prevOverscroll;
       };
     }
@@ -659,8 +650,8 @@ export default function VoiceChatAgent() {
       )}
 
       {isMobileViewport && mobileMode === 'chat' && (
-        <div className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden overscroll-none bg-white">
-          <header className="flex shrink-0 touch-none select-none items-center justify-between bg-[#14452F] px-3 py-3 text-white shadow-sm">
+        <div className="fixed inset-x-0 top-14 bottom-16 z-30 flex w-full flex-col overflow-hidden overscroll-none bg-white">
+          <header className="flex shrink-0 touch-none select-none items-center justify-between bg-[#14452F] px-3 py-3 text-white">
             <button
               type="button"
               onClick={() => setMobileMode('launcher')}
