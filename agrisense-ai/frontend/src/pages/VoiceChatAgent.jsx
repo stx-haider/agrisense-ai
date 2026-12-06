@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Mic,
@@ -108,6 +109,7 @@ export default function VoiceChatAgent() {
   const [phoneCallSeconds, setPhoneCallSeconds] = useState(0);
   const [phoneCallSubtitle, setPhoneCallSubtitle] = useState('');
   const [phoneCallError, setPhoneCallError] = useState('');
+  const [mobileChatBounds, setMobileChatBounds] = useState({ top: 56, bottom: 64 });
 
   const chatEndRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -153,28 +155,41 @@ export default function VoiceChatAgent() {
     return () => window.clearInterval(timerId);
   }, [isPhoneCallOpen]);
 
-  // Lock page scroll on mobile while keeping top header & bottom nav bar visible
+  // Measure exact TopHeader and MobileBottomNav heights so chat fits with 0px gap
   useEffect(() => {
-    if (!isMobileViewport) return undefined;
-    if (mobileMode === 'chat' || isPhoneCallOpen) {
-      const html = document.documentElement;
-      const body = document.body;
-      const prevHtmlOverflow = html.style.overflow;
-      const prevBodyOverflow = body.style.overflow;
-      const prevOverscroll = body.style.overscrollBehavior;
+    if (!isMobileViewport || mobileMode !== 'chat') return undefined;
 
-      html.style.overflow = 'hidden';
-      body.style.overflow = 'hidden';
-      body.style.overscrollBehavior = 'none';
+    const measureBars = () => {
+      const headerEl = document.querySelector('header');
+      const navEl = document.querySelector('nav.fixed');
+      const topHeight = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 56;
+      const bottomHeight = navEl ? Math.round(navEl.getBoundingClientRect().height) : 64;
+      setMobileChatBounds({
+        top: topHeight > 0 ? topHeight : 56,
+        bottom: bottomHeight > 0 ? bottomHeight : 64,
+      });
+    };
 
-      return () => {
-        html.style.overflow = prevHtmlOverflow;
-        body.style.overflow = prevBodyOverflow;
-        body.style.overscrollBehavior = prevOverscroll;
-      };
-    }
-    return undefined;
-  }, [isMobileViewport, mobileMode, isPhoneCallOpen]);
+    measureBars();
+    window.addEventListener('resize', measureBars);
+
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    const prevOverscroll = body.style.overscrollBehavior;
+
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    body.style.overscrollBehavior = 'none';
+
+    return () => {
+      window.removeEventListener('resize', measureBars);
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+      body.style.overscrollBehavior = prevOverscroll;
+    };
+  }, [isMobileViewport, mobileMode]);
 
   useEffect(() => () => {
     phoneCallOpenRef.current = false;
@@ -649,8 +664,11 @@ export default function VoiceChatAgent() {
         </div>
       )}
 
-      {isMobileViewport && mobileMode === 'chat' && (
-        <div className="fixed inset-x-0 top-14 bottom-16 z-30 flex w-full flex-col overflow-hidden overscroll-none bg-white">
+      {isMobileViewport && mobileMode === 'chat' && createPortal(
+        <div
+          style={{ top: `${mobileChatBounds.top}px`, bottom: `${mobileChatBounds.bottom}px` }}
+          className="fixed inset-x-0 z-30 flex w-full flex-col overflow-hidden overscroll-none bg-white"
+        >
           <header className="flex shrink-0 touch-none select-none items-center justify-between bg-[#14452F] px-3 py-3 text-white">
             <button
               type="button"
@@ -689,7 +707,7 @@ export default function VoiceChatAgent() {
             </div>
           </header>
 
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#F4F6F0]/70 p-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#F4F6F0] p-3">
             {!messages.length && !isThinking && (
               <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm font-semibold text-gray-500">
                 <Bot className="mb-2 h-8 w-8 text-emerald-800/50" />
@@ -739,7 +757,8 @@ export default function VoiceChatAgent() {
               <Send className="h-4 w-4" />
             </button>
           </form>
-        </div>
+        </div>,
+        document.body
       )}
 
       {!isMobileViewport && (
@@ -999,7 +1018,7 @@ export default function VoiceChatAgent() {
         </div>
       )}
 
-      {isPhoneCallOpen && (
+      {isPhoneCallOpen && createPortal(
         <section
           role="dialog"
           aria-modal="true"
@@ -1116,10 +1135,11 @@ export default function VoiceChatAgent() {
               <span className="text-[11px] font-semibold text-emerald-100/80">{t('End Call', 'کال ختم کریں')}</span>
             </div>
           </div>
-        </section>
+        </section>,
+        document.body
       )}
 
-      {isHistoryOpen && (
+      {isHistoryOpen && createPortal(
         <div className="fixed inset-0 z-[70]">
           <button type="button" aria-label="Close chat history" onClick={() => setIsHistoryOpen(false)} className="absolute inset-0 h-full w-full bg-black/45 backdrop-blur-[2px]" />
           <aside role="dialog" aria-modal="true" aria-labelledby="voice-session-heading" className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col border-l border-gray-200 bg-white shadow-2xl">
@@ -1148,7 +1168,8 @@ export default function VoiceChatAgent() {
               )}
             </div>
           </aside>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );
