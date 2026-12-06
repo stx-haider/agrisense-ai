@@ -153,6 +153,22 @@ export default function VoiceChatAgent() {
     return () => window.clearInterval(timerId);
   }, [isPhoneCallOpen]);
 
+  // Lock background page scroll whenever mobile chat or phone call is open
+  useEffect(() => {
+    if (!isMobileViewport) return undefined;
+    if (mobileMode === 'chat' || isPhoneCallOpen) {
+      const prevOverflow = document.body.style.overflow;
+      const prevOverscroll = document.body.style.overscrollBehavior;
+      document.body.style.overflow = 'hidden';
+      document.body.style.overscrollBehavior = 'none';
+      return () => {
+        document.body.style.overflow = prevOverflow;
+        document.body.style.overscrollBehavior = prevOverscroll;
+      };
+    }
+    return undefined;
+  }, [isMobileViewport, mobileMode, isPhoneCallOpen]);
+
   useEffect(() => () => {
     phoneCallOpenRef.current = false;
     phoneCallGenerationRef.current += 1;
@@ -324,7 +340,6 @@ export default function VoiceChatAgent() {
     const recognition = new SpeechRecognition();
     const isMobile = window.innerWidth < 768;
     recognition.lang = lang === 'ur' ? 'ur-PK' : 'en-US';
-    // Mobile Chrome works much more reliably with continuous = false
     recognition.continuous = !isMobile;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
@@ -356,7 +371,6 @@ export default function VoiceChatAgent() {
 
       if (preview) {
         setPhoneCallSubtitle(preview);
-        // Reset silence timer on EVERY spoken word (both interim & final) for mobile reliability
         if (phoneSilenceTimerRef.current) window.clearTimeout(phoneSilenceTimerRef.current);
         phoneSilenceTimerRef.current = window.setTimeout(() => {
           submitPhoneUtterance();
@@ -375,7 +389,6 @@ export default function VoiceChatAgent() {
       phoneRecognitionRunningRef.current = false;
       if (!phoneCallOpenRef.current || phoneRecognitionPausedRef.current || !phoneCallRecognitionAvailableRef.current) return;
 
-      // On mobile (continuous=false), if user spoke something and engine ended, submit immediately
       if (phoneLatestTranscriptRef.current.trim()) {
         submitPhoneUtterance();
         return;
@@ -631,8 +644,8 @@ export default function VoiceChatAgent() {
       )}
 
       {isMobileViewport && mobileMode === 'chat' && (
-        <div className="mx-auto flex h-[calc(100dvh-8.5rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-md">
-          <header className="flex items-center justify-between bg-[#14452F] px-3 py-3 text-white">
+        <div className="fixed inset-x-0 bottom-0 top-14 z-30 mx-auto flex w-full max-w-md flex-col overflow-hidden overscroll-none border-t border-gray-200 bg-white shadow-md">
+          <header className="flex shrink-0 touch-none items-center justify-between bg-[#14452F] px-3 py-3 text-white">
             <button type="button" onClick={() => setMobileMode('launcher')} className="rounded-lg p-2 hover:bg-white/10" aria-label="Back"><ArrowLeft className="h-5 w-5" /></button>
             <p className="text-sm font-black">Agri-Doctor Chat</p>
             <div className="flex items-center gap-1">
@@ -640,7 +653,7 @@ export default function VoiceChatAgent() {
               <button type="button" onClick={() => setIsHistoryOpen(true)} className="rounded-lg p-2 text-white/90" aria-label="Chat History"><History className="h-5 w-5" /></button>
             </div>
           </header>
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#F4F6F0]/60 p-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#F4F6F0]/60 p-3">
             {!messages.length && !isThinking && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm font-semibold text-gray-500"><Bot className="mb-2 h-8 w-8 text-emerald-800/50" />{t('Ask your first farming question.', 'اپنا پہلا زرعی سوال پوچھیں۔')}</div>}
             {messages.map((msg) => (
               <div key={msg.id} className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
@@ -654,7 +667,7 @@ export default function VoiceChatAgent() {
             {isThinking && <div className="animate-pulse text-xs font-bold text-[#14452F]">{t('Agri-Doctor is answering...', 'ایگری ڈاکٹر جواب دے رہا ہے...')}</div>}
             <div ref={chatEndRef} />
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); handleSendMessage(); }} className="flex items-center gap-2 border-t border-gray-200 bg-white p-3">
+          <form onSubmit={(e) => { e.preventDefault(); handleSendMessage(); }} className="flex shrink-0 touch-none items-center gap-2 border-t border-gray-200 bg-white p-3">
             <button type="button" onClick={toggleVoiceMic} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-[#14452F]" aria-label="Quick microphone"><Mic className="h-5 w-5" /></button>
             <input value={inputText} onChange={(e) => setInputText(e.target.value)} placeholder={t('Ask a farming question...', 'زرعی سوال پوچھیں...')} className="min-w-0 flex-1 rounded-full bg-[#F4F6F0] px-4 py-2.5 text-sm outline-none" />
             <button type="submit" disabled={isThinking} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#14452F] text-white disabled:opacity-50" aria-label="Send"><Send className="h-4 w-4" /></button>
@@ -924,7 +937,7 @@ export default function VoiceChatAgent() {
           role="dialog"
           aria-modal="true"
           aria-label="AgriSense AI phone call"
-          className="fixed inset-0 z-[9999] flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-gradient-to-br from-[#03170e] via-[#0b3b27] to-[#061d13] px-5 py-4 text-white sm:py-8"
+          className="fixed inset-0 z-[9999] flex h-[100dvh] w-full flex-col justify-between overflow-hidden overscroll-none bg-gradient-to-br from-[#03170e] via-[#0b3b27] to-[#061d13] px-5 py-4 text-white sm:py-8"
         >
           <div
             className="pointer-events-none absolute inset-0 opacity-20"
@@ -932,7 +945,6 @@ export default function VoiceChatAgent() {
             style={{ backgroundImage: 'radial-gradient(circle at 50% 35%, rgba(126,242,99,.35), transparent 32%)' }}
           />
 
-          {/* Top Bar with Back Arrow + Timer */}
           <div className="relative z-10 mx-auto flex w-full max-w-lg shrink-0 items-center justify-between">
             <button
               type="button"
@@ -955,7 +967,6 @@ export default function VoiceChatAgent() {
             </div>
           </div>
 
-          {/* Center Avatar & Live Status */}
           <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-lg flex-1 flex-col items-center justify-center py-2 text-center">
             <div className="relative mb-4 flex h-24 w-24 shrink-0 items-center justify-center sm:mb-6 sm:h-32 sm:w-32">
               {(phoneCallState === 'listening' || phoneCallState === 'speaking') && (
@@ -1014,7 +1025,6 @@ export default function VoiceChatAgent() {
             </div>
           </div>
 
-          {/* Bottom Controls: Always visible on mobile */}
           <div className="relative z-10 mx-auto flex w-full max-w-lg shrink-0 items-center justify-center gap-6 pb-2">
             {phoneCallSubtitle && phoneCallState === 'listening' && (
               <button
